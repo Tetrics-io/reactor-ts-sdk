@@ -1,6 +1,6 @@
-# Tetrics SDK
+# Tetrics SDK ( UNDER DEVELOPMENT )
 
-> **Production-Ready Unified Margin DeFi Execution**
+> **Unified Margin DeFi Execution**
 >
 > The official TypeScript SDK for Tetrics Protocol - Execute complex multi-chain
 > DeFi workflows with unified margin and enterprise-grade reliability. Developer
