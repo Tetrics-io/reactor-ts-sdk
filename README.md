@@ -10,20 +10,6 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.6-blue)](https://www.typescriptlang.org/)
 
-## ✨ Features
-
-- 🔐 **Simplified Authentication** - One-line API key or wallet authentication
-- 🔄 **Automatic Retries** - Built-in exponential backoff and rate limit
-  handling
-- 🎯 **Type-Safe** - Full TypeScript support with IntelliSense
-- 🌊 **Multi-Chain** - Execute unified margin positions across Ethereum and
-  Hyperliquid
-- 📝 **8 Protocols** - Lido, Morpho, wstETH, Across, HyperLend, Felix,
-  HyperBeat, HYPE Staking
-- ⚡ **Permit2 Support** - Gasless approvals handled automatically
-- 🛡️ **Production Ready** - Comprehensive error handling and recovery
-- 📚 **Extensive Docs** - 30+ pages of guides, examples, and API reference
-
 ## Installation
 
 ```bash
