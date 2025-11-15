@@ -171,3 +171,145 @@ export interface PreparedPermitData extends PermitSignaturePayload {
 
 // Signer abstraction to hide complexity
 export type SignerFunction = (typedData: NormalizedTypedData) => Promise<`0x${string}`>
+
+export type StakingProtocolType = 'liquid_staking' | 'native_staking' | 'restaking_protocol'
+
+export interface StakingTokenProfile {
+  base: string
+  staked: string
+  wrapped?: string | null
+}
+
+export interface StakingExecutionProfile {
+  name: string
+  display_name?: string
+  chain: string
+  category?: string // e.g., "staking", "lending", "bridging", "vault"
+  protocol_type?: string // e.g., "liquid_staking", "lending_borrowing", "cdp", etc.
+  asset_symbol?: string
+  decimals: number
+  description?: string | null
+  methods?: string[] // Available methods for this protocol (e.g., ["deposit", "wrap", "unwrap"])
+  min_amount?: string | null
+  use_native_value: boolean
+  tokens?: StakingTokenProfile | null
+  tags: string[]
+}
+
+export interface StakingProtocolsResponse {
+  protocols: string[]
+  total: number
+  execution_profiles: StakingExecutionProfile[]
+}
+
+export interface StakingActionPayload {
+  amount: string
+  asset?: string
+  recipient?: string
+  user_address?: string
+  mode?: 'direct' | 'broadcast' | 'relayer'
+  method?: string
+  signed_transaction?: string
+  extra_params?: Record<string, unknown>
+  /** Override decimal precision (default: 18) when normalizing amounts */
+  decimals?: number
+  /** Set to true if amount and extra params are already expressed in wei */
+  isAmountWei?: boolean
+}
+
+export type NormalizedStakingActionPayload = Omit<StakingActionPayload, 'decimals' | 'isAmountWei'> & {
+  amount: string
+  extra_params?: Record<string, unknown>
+}
+
+export interface StakingPreviewResponse {
+  protocol: string
+  chain: string
+  asset_symbol: string
+  decimals: number
+  amount: string
+  amount_wei: string
+  estimated_gas?: string | null
+  calldata: string
+  value?: string | null
+  params: Record<string, unknown>
+  tags: string[]
+}
+
+export interface StakingMetrics {
+  apy_net?: number | null
+  apr_gross?: number | null
+  tvl?: number | null
+  ratio_wrapped_per_base?: number | null
+  peg_deviation_pct?: number | null
+  dex_depth?: Record<string, number> | null
+  last_updated: string
+}
+
+export interface StakingExitOptions {
+  instant_available: boolean
+  queue_days_estimate?: string | null
+  queue_length?: number | null
+}
+
+export interface StakingMetricsResponse {
+  protocol: string
+  chain: string
+  protocol_type: StakingProtocolType
+  metrics: StakingMetrics
+  exit_options?: StakingExitOptions | null
+}
+
+export interface UnsignedStakingTransaction {
+  to: string
+  data: string
+  value: string
+  gas_estimate?: string | null
+  chain_id: number
+  nonce?: string | null
+}
+
+export interface StakingDirectResponse {
+  mode: 'direct'
+  signing_mode: string
+  unsigned_transaction: UnsignedStakingTransaction
+  description?: string
+  protocol: string
+  chain: string
+}
+
+export interface StakingBroadcastResponse {
+  mode: 'broadcast'
+  success: boolean
+  tx_hash: string
+  chain: ChainLabel | Record<string, unknown>
+  protocol: string
+  message?: string
+}
+
+export interface StakingRelayerResponse {
+  mode: 'relayer'
+  result: ExecutionReceipt
+}
+
+export type StakingExecutionResponse =
+  | StakingDirectResponse
+  | StakingBroadcastResponse
+  | StakingRelayerResponse
+
+export interface ProtocolMethodMetadata {
+  min_amount?: string
+  max_amount?: string
+  description?: string
+  use_native_value?: boolean
+}
+
+export interface ProtocolMetadataResponse {
+  protocol: string
+  chain: ChainLabel
+  asset_symbol: string
+  decimals: number
+  methods: Record<string, ProtocolMethodMetadata>
+  tags: string[]
+  description?: string
+}

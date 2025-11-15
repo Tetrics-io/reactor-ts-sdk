@@ -1,4 +1,5 @@
 import type { Address } from 'viem'
+import { formatUnits } from 'viem'
 import { HttpClient } from '../clients/httpClient'
 import { buildCredential, type Credential } from '../clients/credentials'
 import {
@@ -16,6 +17,35 @@ import {
   type ProtocolIndex,
   type SignerFunction,
   type ValidationReport,
+  type StakingProtocolsResponse,
+  type StakingActionPayload,
+  type StakingPreviewResponse,
+  type StakingMetricsResponse,
+  type StakingExecutionResponse,
+  type StakingBroadcastResponse,
+  type ProtocolMetadataResponse,
+  type BorrowPosition,
+  type MarginPositionsResponse,
+  type MarginSummaryResponse,
+  type MarginHealthResponse,
+  type MarginHistoryResponse,
+  type HealthSnapshot,
+  type AdjustCollateralParams,
+  type RepayBorrowParams,
+  type ClosePositionParams,
+  type OraclePriceQuery,
+  type OraclePriceResponse,
+  type MarginTransactionReceipt,
+  type MarginPositionsQueryOptions,
+  type MarginHistoryQueryOptions,
+  type HealthHistoryQueryOptions,
+  type RealPositionsResponse,
+  type RealHealthResponse,
+  type RealSyncResponse,
+  type RealSyncRequest,
+  type MarketAnalyticsOverview,
+  type MarketAnalyticsQuery,
+  type MarketHistoryResult,
 } from '../types'
 import {
   assemblePreparedPermit,
@@ -29,12 +59,40 @@ import { fetchHealth } from '../resources/health'
 import { fetchProtocols, fetchDiscoveryInfo } from '../resources/protocols'
 import { fetchBalances } from '../resources/balances'
 import {
+  listStakingProtocols as listStakingProtocolsRequest,
+  previewStakingAction as previewStakingActionRequest,
+  executeStakingAction as executeStakingActionRequest,
+  executeStakingWithWallet as executeStakingWithWalletRequest,
+  fetchStakingMetrics,
+} from '../resources/staking'
+import {
   requestLoginNonce,
   performWalletLogin,
   createApiKey as createServerApiKey,
   listApiKeys as listServerApiKeys,
   revokeApiKey as revokeServerApiKey,
 } from '../resources/auth'
+import {
+  fetchMarginPositions,
+  fetchActiveMarginPositions,
+  fetchMarginSummary,
+  fetchMarginHealth,
+  fetchMarginHistory,
+  fetchHealthHistory,
+  adjustCollateral as adjustCollateralRequest,
+  repayBorrow as repayBorrowRequest,
+  closePosition as closePositionRequest,
+  syncMarginPositions,
+  fetchOraclePrice,
+  fetchOraclePrices,
+  validateBorrowAmount,
+  fetchRealMarginPositions,
+  fetchRealMarginHealth,
+  syncRealMarginPositions,
+  fetchMarketAnalytics,
+  fetchProtocolMarketAnalytics,
+  fetchMarketHistoryAnalytics,
+} from '../resources/margin'
 import { normalizeActionSteps } from '../utils/chain'
 import { normalizeServerTypedData } from '../utils/typedData'
 import type { CreateApiKeyRequest, LoginRequestBody, LoginResponseBody, NonceResponse } from '../types'
@@ -54,8 +112,10 @@ export interface TetricsClientOptions {
 export class TetricsClient {
   private readonly http: HttpClient
   private readonly credential: Credential
+  private readonly metadataCache: Map<string, ProtocolMetadataResponse>
 
   constructor(options: TetricsClientOptions = {}) {
+    this.metadataCache = new Map()
     this.credential =
       options.credential ??
       buildCredential({
@@ -156,6 +216,129 @@ export class TetricsClient {
     return fetchBalances(this.http, account)
   }
 
+  async listStakingProtocols(): Promise<StakingProtocolsResponse> {
+    return listStakingProtocolsRequest(this.http)
+  }
+
+  async getStakingMetrics(protocol: string, options: { chain?: string } = {}): Promise<StakingMetricsResponse> {
+    return fetchStakingMetrics(this.http, protocol, options.chain)
+  }
+
+  /**
+   * Get protocol metadata including validation constraints
+   * Results are cached to avoid repeated API calls
+   */
+  async getProtocolMetadata(protocol: string): Promise<ProtocolMetadataResponse> {
+    // Check cache first
+    if (this.metadataCache.has(protocol)) {
+      return this.metadataCache.get(protocol)!
+    }
+
+    // Fetch from API
+    const metadata = await this.http.request<ProtocolMetadataResponse>(`/staking/${protocol}/metadata`)
+
+    // Cache the result
+    this.metadataCache.set(protocol, metadata)
+
+    return metadata
+  }
+
+  /**
+   * Validate staking amount against protocol constraints
+   * Throws an error if validation fails
+   *
+   * @param protocol Protocol name
+   * @param method Method name (defaults to first available method)
+   * @param amount Amount in wei (as string)
+   * @throws Error if amount is below minimum or above maximum
+   */
+  async validateStakingAmount(protocol: string, method: string | undefined, amount: string): Promise<void> {
+    const metadata = await this.getProtocolMetadata(protocol)
+
+    // If method is not specified, use the first method available
+    const methodName = method || Object.keys(metadata.methods)[0]
+
+    if (!methodName || !metadata.methods[methodName]) {
+      throw new Error(`Method '${methodName}' not found for protocol '${protocol}'`)
+    }
+
+    const methodInfo = metadata.methods[methodName]
+
+    // Check minimum amount
+    if (methodInfo.min_amount) {
+      const minAmount = BigInt(methodInfo.min_amount)
+      const amountBigInt = BigInt(amount)
+
+      if (amountBigInt < minAmount) {
+        const minFormatted = formatUnits(minAmount, metadata.decimals)
+        const amountFormatted = formatUnits(amountBigInt, metadata.decimals)
+        throw new Error(
+          `Amount ${amountFormatted} ${metadata.asset_symbol} is below minimum ${minFormatted} ${metadata.asset_symbol} for ${protocol}.${methodName}`
+        )
+      }
+    }
+
+    // Check maximum amount
+    if (methodInfo.max_amount) {
+      const maxAmount = BigInt(methodInfo.max_amount)
+      const amountBigInt = BigInt(amount)
+
+      if (amountBigInt > maxAmount) {
+        const maxFormatted = formatUnits(maxAmount, metadata.decimals)
+        const amountFormatted = formatUnits(amountBigInt, metadata.decimals)
+        throw new Error(
+          `Amount ${amountFormatted} ${metadata.asset_symbol} exceeds maximum ${maxFormatted} ${metadata.asset_symbol} for ${protocol}.${methodName}`
+        )
+      }
+    }
+  }
+
+  async previewStakingAction(protocol: string, payload: StakingActionPayload): Promise<StakingPreviewResponse> {
+    // Validate amount before making API call (only if already in wei format)
+    if (payload.isAmountWei) {
+      await this.validateStakingAmount(protocol, payload.method, payload.amount)
+    }
+    return previewStakingActionRequest(this.http, protocol, payload)
+  }
+
+  async executeStakingAction(protocol: string, payload: StakingActionPayload): Promise<StakingExecutionResponse> {
+    // Validate amount before making API call (only if already in wei format)
+    if (payload.isAmountWei) {
+      await this.validateStakingAmount(protocol, payload.method, payload.amount)
+    }
+    return executeStakingActionRequest(this.http, protocol, payload)
+  }
+
+  /**
+   * Execute staking action with wallet signing (no relayer needed)
+   * Handles Permit2 gasless approvals automatically
+   *
+   * @param protocol Protocol name (e.g., "wsteth", "lido")
+   * @param payload Staking action payload
+   * @param walletSigner Function to sign EIP-712 typed data or transactions
+   * @returns Broadcast response from backend
+   *
+   * @example
+   * ```typescript
+   * const receipt = await client.executeStakingWithWallet(
+   *   "wsteth",
+   *   { stETHAmount: "1000000000000000000", user_address: "0x..." },
+   *   async (data) => await wallet.signTypedData(data)
+   * )
+   * ```
+   */
+  async executeStakingWithWallet(
+    protocol: string,
+    payload: StakingActionPayload,
+    walletSigner: (data: any) => Promise<`0x${string}`>,
+  ): Promise<StakingBroadcastResponse> {
+    // Validate amount before making API call (only if already in wei format)
+    if (payload.isAmountWei) {
+      await this.validateStakingAmount(protocol, payload.method, payload.amount)
+    }
+    return executeStakingWithWalletRequest(this.http, protocol, payload, walletSigner)
+  }
+
   async validatePlan(steps: ActionStep[]): Promise<ValidationReport> {
     return validateActionPlan(this.http, steps)
   }
@@ -228,6 +411,217 @@ export class TetricsClient {
   async revokeApiKey(keyId: string): Promise<void> {
     return revokeServerApiKey(this.http, keyId)
   }
+
+  // ==================== Margin/Borrowing Methods ====================
+
+  /**
+   * Fetch all margin positions for a user
+   * @param address User wallet address
+   * @param options Query options (status, chain, protocol, pagination)
+   * @returns Margin positions response with pagination info
+   */
+  async getMarginPositions(
+    address: Address | string,
+    options?: MarginPositionsQueryOptions,
+  ): Promise<MarginPositionsResponse> {
+    return fetchMarginPositions(this.http, address, options)
+  }
+
+  /**
+   * Fetch only active margin positions (convenience method)
+   * @param address User wallet address
+   * @returns Array of active borrow positions
+   */
+  async getActiveMarginPositions(address: Address | string): Promise<BorrowPosition[]> {
+    return fetchActiveMarginPositions(this.http, address)
+  }
+
+  /**
+   * Fetch aggregated margin summary statistics
+   * @param address User wallet address
+   * @returns Summary with totals and breakdowns by chain/protocol
+   */
+  async getMarginSummary(address: Address | string): Promise<MarginSummaryResponse> {
+    return fetchMarginSummary(this.http, address)
+  }
+
+  /**
+   * Fetch margin health score and risk assessment
+   * @param address User wallet address
+   * @returns Health factor and risk metrics
+   */
+  async getMarginHealth(address: Address | string): Promise<MarginHealthResponse> {
+    return fetchMarginHealth(this.http, address)
+  }
+
+  /**
+   * Fetch historical closed margin positions
+   * @param address User wallet address
+   * @param options Query options (pagination, filters, time range)
+   * @returns Historical positions with final metrics
+   */
+  async getMarginHistory(
+    address: Address | string,
+    options?: MarginHistoryQueryOptions,
+  ): Promise<MarginHistoryResponse> {
+    return fetchMarginHistory(this.http, address, options)
+  }
+
+  /**
+   * Fetch health factor history snapshots over time
+   * @param address User wallet address
+   * @param options Query options (time range, interval)
+   * @returns Array of health snapshots
+   */
+  async getHealthHistory(
+    address: Address | string,
+    options?: HealthHistoryQueryOptions,
+  ): Promise<HealthSnapshot[]> {
+    return fetchHealthHistory(this.http, address, options)
+  }
+
+  /**
+   * Adjust collateral for a margin position
+   * @param params Adjustment parameters (add or remove collateral)
+   * @returns Transaction receipt
+   */
+  async adjustCollateral(params: AdjustCollateralParams): Promise<MarginTransactionReceipt> {
+    return adjustCollateralRequest(this.http, params)
+  }
+
+  /**
+   * Repay borrowed amount for a position
+   * @param params Repayment parameters
+   * @returns Transaction receipt
+   */
+  async repayBorrow(params: RepayBorrowParams): Promise<MarginTransactionReceipt> {
+    return repayBorrowRequest(this.http, params)
+  }
+
+  /**
+   * Close a margin position completely (repay all debt and withdraw collateral)
+   * @param params Close position parameters
+   * @returns Transaction receipt
+   */
+  async closePosition(params: ClosePositionParams): Promise<MarginTransactionReceipt> {
+    return closePositionRequest(this.http, params)
+  }
+
+  /**
+   * Force sync positions from on-chain state
+   * Useful when positions may be out of sync due to external interactions
+   * @param address User wallet address
+   * @returns Sync status
+   */
+  async syncPositions(address: Address | string): Promise<{
+    synced: boolean
+    positionsCount: number
+    timestamp: string
+  }> {
+    return syncMarginPositions(this.http, address)
+  }
+
+  /**
+   * Get oracle price for an asset with multi-oracle aggregation
+   * @param query Oracle price query (asset, oracles to use, confidence)
+   * @returns Aggregated price from multiple oracle sources
+   */
+  async getOraclePrice(query: OraclePriceQuery): Promise<OraclePriceResponse> {
+    return fetchOraclePrice(this.http, query)
+  }
+
+  /**
+   * Get oracle prices for multiple assets at once
+   * @param assets Array of asset symbols
+   * @param includeConfidence Whether to include confidence intervals
+   * @returns Map of asset to price data
+   */
+  async getOraclePrices(
+    assets: string[],
+    includeConfidence = false,
+  ): Promise<Record<string, OraclePriceResponse>> {
+    return fetchOraclePrices(this.http, assets, includeConfidence)
+  }
+
+  /**
+   * Validate a borrow amount against protocol constraints
+   * Useful for checking if a borrow is valid before execution
+   * @param params Validation parameters
+   * @returns Validation result with calculated risk metrics
+   */
+  async validateBorrowAmount(params: {
+    protocol: string
+    collateralAmount: string
+    borrowAmount: string
+    collateralAsset: string
+    borrowAsset: string
+  }): Promise<{
+    valid: boolean
+    ltv: number
+    healthFactor: number
+    liquidationPrice: string
+    errors?: string[]
+  }> {
+    return validateBorrowAmount(this.http, params)
+  }
+
+  // ==================== Real Margin API Methods (Match Rust Backend) ====================
+
+  /**
+   * Fetch all margin positions with account summary (REAL API)
+   * This matches the actual Rust backend API at GET /api/margin/positions/:address
+   * Returns complete position data with breakdowns by chain and type
+   * @param address User wallet address
+   * @returns Complete positions response from real API
+   */
+  async getRealMarginPositions(address: Address | string): Promise<RealPositionsResponse> {
+    return fetchRealMarginPositions(this.http, address)
+  }
+
+  /**
+   * Fetch margin health metrics with weighted calculations (REAL API)
+   * This matches the actual Rust backend API at GET /api/margin/health/:address
+   * Returns risk-weighted health metrics with liquidation thresholds
+   * @param address User wallet address
+   * @returns Health metrics from real API
+   */
+  async getRealMarginHealth(address: Address | string): Promise<RealHealthResponse> {
+    return fetchRealMarginHealth(this.http, address)
+  }
+
+  /**
+   * Trigger on-chain position synchronization (REAL API)
+   * This matches the actual Rust backend API at POST /api/margin/sync/:address
+   * Queries real on-chain balances and updates database
+   * @param address User wallet address
+   * @param request Optional protocol filter
+   * @returns Sync status with updated metrics
+   */
+  async syncRealMarginPositions(
+    address: Address | string,
+    request: RealSyncRequest = { protocols: null },
+  ): Promise<RealSyncResponse> {
+    return syncRealMarginPositions(this.http, address, request)
+  }
+
+  async getMarketAnalytics(query?: MarketAnalyticsQuery): Promise<MarketAnalyticsOverview> {
+    return fetchMarketAnalytics(this.http, query)
+  }
+
+  async getProtocolMarketAnalytics(protocol: string): Promise<MarketAnalyticsOverview> {
+    return fetchProtocolMarketAnalytics(this.http, protocol)
+  }
+
+  async getMarketHistory(
+    protocol: string,
+    marketId: string,
+    options?: { limit?: number },
+  ): Promise<MarketHistoryResult> {
+    return fetchMarketHistoryAnalytics(this.http, protocol, marketId, options)
+  }
+
+  // ==================== End Real Margin API Methods ====================
+  // ==================== End Margin Methods ====================
 
   normalizeActions(steps: ActionStep[]): ActionStep[] {
     return normalizeActionSteps(steps)
