@@ -40,8 +40,12 @@ export class HttpClient {
         : undefined) || undefined
 
     this.baseUrl = trimTrailingSlash(options.baseUrl ?? envBase ?? 'http://localhost:4001')
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch
-    if (!this.fetchImpl) {
+    // Bind fetch to globalThis to prevent "Illegal invocation" error
+    if (options.fetchImpl) {
+      this.fetchImpl = options.fetchImpl
+    } else if (globalThis.fetch) {
+      this.fetchImpl = globalThis.fetch.bind(globalThis)
+    } else {
       throw new TetricsClientError(
         'Fetch API is not available. Provide a fetch implementation via options.fetchImpl.',
       )
